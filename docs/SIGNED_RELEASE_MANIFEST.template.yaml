@@ -1,0 +1,209 @@
+# BootStrap Wall3t signed release manifest template
+#
+# This file is a template, not release authorization. Render it from a clean,
+# immutable checkout on the target host. Replace every {{...}} value before
+# signing. Reject the release if any placeholder, unresolved path, unexpected
+# file, hash mismatch, ownership mismatch, or mode mismatch remains.
+#
+# This manifest must contain public metadata and cryptographic digests only.
+# Never place private keys, mnemonics, bearer tokens, RPC credentials, signer
+# handles, authenticated payloads, or secret environment values in this file.
+
+manifest_schema: wall3t.release-manifest.v1
+manifest_id: "{{UUID_OR_CONTENT_ADDRESS}}"
+release_name: BootStrap-Wall3t
+release_version: "{{SEMVER_OR_INTERNAL_RELEASE_ID}}"
+release_channel: production-candidate
+created_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+
+repository:
+  remote: "git@github.com:NRAEnterprises/BootStrap-Wall3t.git"
+  branch: main
+  commit: "{{40_HEX_IMMUTABLE_COMMIT}}"
+  clean_checkout: true
+  submodules_verified: true
+
+build:
+  builder_id: "{{IMMUTABLE_BUILDER_ID}}"
+  build_started_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+  build_finished_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+  reproducible_build: "{{true_OR_false_OR_NOT_CLAIMED}}"
+  rust_toolchain: "{{EXACT_RUST_TOOLCHAIN}}"
+  elixir_version: "{{EXACT_ELIXIR_VERSION}}"
+  otp_version: "{{EXACT_OTP_VERSION}}"
+  operating_system_image: "{{OS_IMAGE_ID_AND_DIGEST}}"
+  kernel: "{{KERNEL_RELEASE_AND_BUILD_ID}}"
+  systemd_version: "{{SYSTEMD_VERSION}}"
+  build_log_sha256: "{{64_HEX_SHA256}}"
+  sbom_path: "{{RELEASE_SBOM_PATH}}"
+  sbom_sha256: "{{64_HEX_SHA256}}"
+  source_archive_sha256: "{{64_HEX_SHA256}}"
+
+# Numeric identities are target-host release inputs. Names alone are not
+# sufficient for SO_PEERCRED authorization review.
+target_host:
+  hostname_or_asset_id: "{{TARGET_HOST_ASSET_ID}}"
+  wall3t_core_uid: "{{NUMERIC_UID}}"
+  wall3t_orchestrator_uid: "{{NUMERIC_UID}}"
+  wall3t_ipc_gid: "{{NUMERIC_GID}}"
+  release_operator_account: "{{ACCOUNT_NAME}}"
+  release_operator_uid: "{{NUMERIC_UID}}"
+  identity_inventory_sha256: "{{64_HEX_SHA256}}"
+  identity_inventory_evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  production_profile: "production:{{WALL3T_ORCHESTRATOR_UID}}:{{WALL3T_IPC_GID}}"
+
+artifacts:
+  # Every path below must be the rendered, absolute target-host path. The
+  # hash is computed over the exact installed bytes, not a source copy.
+  - id: wallet_core_binary
+    kind: rust-executable
+    path: "/usr/lib/wall3t/wallet_core_socket"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0755"
+    immutable_or_integrity_monitored: "{{true_OR_false}}"
+
+  - id: orchestrator_release
+    kind: elixir-release
+    path: "/opt/wall3t/orchestrator"
+    sha256: "{{64_HEX_SHA256_OF_RELEASE_TREE_OR_ARCHIVE}}"
+    owner: root
+    group: root
+    mode: "{{EXPECTED_MODE}}"
+    immutable_or_integrity_monitored: "{{true_OR_false}}"
+
+  - id: wallet_core_socket_unit
+    kind: systemd-unit
+    path: "/etc/systemd/system/wall3t-wallet-core.socket"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0644"
+
+  - id: wallet_core_service_unit
+    kind: systemd-unit
+    path: "/etc/systemd/system/wall3t-wallet-core.service"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0644"
+
+  - id: orchestrator_service_unit
+    kind: systemd-unit
+    path: "/etc/systemd/system/wall3t-orchestrator.service"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0644"
+
+  - id: readiness_probe
+    kind: executable-probe
+    path: "/usr/lib/wall3t/wallet-core-readiness"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0755"
+
+  - id: tmpfiles_rule
+    kind: systemd-tmpfiles-rule
+    path: "/etc/tmpfiles.d/wall3t.conf"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: root
+    mode: "0644"
+
+  - id: wallet_core_environment_template
+    kind: public-metadata-template
+    path: "{{RESTRICTED_RELEASE_COPY_OF_WALLET_CORE_ENV_TEMPLATE}}"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: "{{APPROVED_WALL3T_CORE_GROUP}}"
+    mode: "0640"
+    content_policy: public_verification_metadata_and_numeric_ids_only
+
+  - id: orchestrator_environment_template
+    kind: non-secret-runtime-configuration
+    path: "{{RESTRICTED_RELEASE_COPY_OF_ORCHESTRATOR_ENV_TEMPLATE}}"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: root
+    group: "{{APPROVED_WALL3T_ORCHESTRATOR_GROUP}}"
+    mode: "0640"
+    content_policy: no_private_keys_no_mnemonics_no_bearer_tokens_no_signer_handles
+
+  - id: production_release_checklist
+    kind: release-control-document
+    path: "{{RELEASE_CHECKLIST_PATH_OR_EVIDENCE_REFERENCE}}"
+    sha256: "{{64_HEX_SHA256}}"
+    owner: "{{APPROVED_RELEASE_OWNER}}"
+    group: "{{APPROVED_RELEASE_GROUP}}"
+    mode: "0640"
+
+rendered_unit_assertions:
+  unresolved_placeholders_rejected: true
+  systemd_analyze_verify: pass
+  wallet_core_exec_path_matches_manifest: true
+  orchestrator_exec_path_matches_manifest: true
+  environment_file_paths_match_manifest: true
+  socket_path: /run/wall3t/wallet-core/wallet-core.sock
+  socket_created_only_by_systemd: true
+  socket_mode: "0660"
+  socket_owner: wall3t-core
+  socket_group: wall3t-ipc
+  inherited_fd_count: 1
+  inherited_fd_number: 3
+  profile: "production:{{WALL3T_ORCHESTRATOR_UID}}:{{WALL3T_IPC_GID}}"
+
+provenance_evidence:
+  clean_checkout_evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  dependency_lockfile_sha256: "{{64_HEX_SHA256}}"
+  build_log_evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  artifact_hash_report: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  rendered_unit_report: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  target_host_inventory: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  independent_reviewer: "{{REVIEWER_IDENTITY}}"
+  independent_review_verdict: "{{APPROVED_OR_CONDITIONALLY_APPROVED_OR_REJECTED}}"
+  independent_review_evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+
+# Detached signature metadata. The signing private key stays in the approved
+# release-signing system and must never be committed or placed on the target
+# host with this manifest.
+signature:
+  scheme: "{{APPROVED_SIGNATURE_SCHEME}}"
+  canonicalization: yaml-canonical-form-v1
+  signed_payload_sha256: "{{64_HEX_SHA256_OF_CANONICAL_MANIFEST_WITHOUT_SIGNATURE}}"
+  signing_key_id: "{{PUBLIC_SIGNING_KEY_ID}}"
+  signing_key_fingerprint: "{{PUBLIC_KEY_FINGERPRINT}}"
+  signature_file: "{{DETACHED_SIGNATURE_PATH}}"
+  signature_sha256: "{{64_HEX_SHA256}}"
+  verified_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+  verification_result: "{{PASS_OR_FAIL}}"
+
+approvals:
+  wallet_core_owner:
+    identity: "{{NAME_OR_CONTROL_ID}}"
+    approved_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+    evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  operations_owner:
+    identity: "{{NAME_OR_CONTROL_ID}}"
+    approved_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+    evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  independent_security_reviewer:
+    identity: "{{NAME_OR_CONTROL_ID}}"
+    verdict: "{{APPROVED_OR_CONDITIONALLY_APPROVED_OR_REJECTED}}"
+    approved_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+    evidence: "{{RESTRICTED_EVIDENCE_REFERENCE}}"
+  administrator_release_authorization:
+    identity: "{{ADMINISTRATOR_CONTROL_ID}}"
+    decision: "{{AUTHORIZED_OR_NOT_AUTHORIZED}}"
+    authorized_at_utc: "{{RFC3339_UTC_TIMESTAMP}}"
+    change_ticket: "{{CHANGE_TICKET_ID}}"
+
+release_rules:
+  unresolved_placeholder_is_blocking: true
+  any_hash_mismatch_is_blocking: true
+  any_identity_or_group_drift_is_blocking: true
+  missing_independent_approval_is_blocking: true
+  missing_target_host_rollback_evidence_is_blocking: true
+  private_material_in_manifest_or_artifacts_is_blocking: true
+  development_profile_or_wildcard_permissions_are_forbidden: true
