@@ -234,7 +234,7 @@ PY
 authorized="$(run_client "$orch_user")"
 grep -q '^OK kind=7 payload_bytes=427 registry_version=7' <<<"$authorized"
 replay="$(run_client "$orch_user")"
-grep -q '^ERR ' <<<"$replay"
+grep -q '^ERR replay:' <<<"$replay"
 unauthorized="$(run_unauthorized "$attacker_user")"
 grep -q '^ERR ' <<<"$unauthorized"
 

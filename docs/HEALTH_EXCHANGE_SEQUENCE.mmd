@@ -1,0 +1,36 @@
+sequenceDiagram
+    autonumber
+    participant E as Elixir Orchestrator
+    participant S as Unix Socket
+    participant R as Rust wallet-core
+    participant P as Peer/Policy Gate
+    participant K as Key + Replay State
+
+    Note over E,R: Startup gate is active only when WALL3T_RUST_SERVICE_EXTERNAL=1
+    E->>S: connect(local socket)
+    S->>R: authorized Unix peer
+    R->>P: verify UID, effective group, supplementary group
+    P-->>R: authorized or fail closed
+
+    E->>R: Frame: u32 length + HREQ(v1, request_id, lease<=2000ms)
+    R->>R: Validate magic, version, length, nonzero request ID, bounded lease
+    R->>R: Generate connection-local 32-byte challenge
+    R-->>E: Frame: HCHL(v1, challenge, server_instance, expiry)
+
+    E->>R: Frame: HACK(v1, same request_id, same challenge)
+    R->>R: Constant-time verify request ID and challenge
+    R->>K: Read readiness state without consuming replay nonce
+    K-->>R: Key registry, replay registry, peer policy, policy authority, app acceptance
+    R-->>E: Frame: HOK(v1, same request_id, server_instance, flags=0x1F, epoch>=1)
+
+    E->>E: Verify HOK request_id == original request_id
+    E->>E: Verify flags exactly equal 0x1F
+    E->>E: Verify protocol_epoch >= 1
+    alt All checks pass
+        E->>E: Start supervision tree and workflows
+    else Any check fails
+        E->>E: Raise readiness failure
+        E->>E: Do not start orchestrator
+    end
+
+    Note over E,R: Health path is non-consuming and does not enter BWAU decoding or replay consumption

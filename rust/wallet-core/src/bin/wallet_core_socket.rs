@@ -174,10 +174,27 @@ fn activated_listener(socket_path: &str, profile: IpcProfile) -> Result<UnixList
     listener
         .local_addr()
         .map_err(|_| "activated fd 3 is not a Unix listener".to_owned())?;
+    validate_activated_listener_path(&listener, Path::new(socket_path))?;
     // PID 1 created and owns the pathname. Validate that node without chmod,
     // unlink, or pathname-bind operations in the Rust service.
     harden_socket_path_metadata(socket_path, profile)?;
     Ok(listener)
+}
+
+fn validate_activated_listener_path(
+    listener: &UnixListener,
+    expected: &Path,
+) -> Result<(), String> {
+    let address = listener
+        .local_addr()
+        .map_err(|_| "cannot inspect activated socket address".to_owned())?;
+    let actual = address
+        .as_pathname()
+        .ok_or_else(|| "activated socket has no pathname".to_owned())?;
+    if actual != expected {
+        return Err("activated socket pathname does not match configured path".to_owned());
+    }
+    Ok(())
 }
 
 fn worker_loop(
@@ -523,7 +540,10 @@ fn current_unix() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{activation_state, parse_now_unix};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    use super::{activation_state, parse_now_unix, validate_activated_listener_path};
 
     #[test]
     fn activation_requires_a_matching_pid_and_exactly_one_fd() {
@@ -540,5 +560,22 @@ mod tests {
         assert!(parse_now_unix("current").is_ok());
         assert_eq!(parse_now_unix("1700000000"), Ok(1_700_000_000));
         assert!(parse_now_unix("stale").is_err());
+    }
+
+    #[test]
+    fn activated_listener_must_match_expected_pathname() {
+        let path = PathBuf::from(format!(
+            "/tmp/wall3t-wallet-core-path-check-{}",
+            std::process::id()
+        ));
+        let listener = UnixListener::bind(&path).expect("bind listener");
+        assert!(validate_activated_listener_path(&listener, &path).is_ok());
+        assert!(validate_activated_listener_path(
+            &listener,
+            PathBuf::from("/tmp/other.sock").as_path()
+        )
+        .is_err());
+        drop(listener);
+        std::fs::remove_file(path).expect("remove listener path");
     }
 }
