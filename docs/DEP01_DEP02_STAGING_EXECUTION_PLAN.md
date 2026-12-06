@@ -31,6 +31,13 @@ Complete and record these items before execution:
 - [ ] The evidence destination is not `/tmp`, a shared mount, a socket directory, or a world/group-writable location.
 - [ ] `sudo -n`/root access is approved and available.
 - [ ] The independent reviewer and evidence handoff location are identified.
+- [ ] The host asset ID is independently matched against the staging inventory or change ticket; hostname alone is not accepted.
+- [ ] UTC time is synchronized and the time source/status is recorded for evidence ordering.
+- [ ] Required commands and versions are available: `id`, `getent`, `systemctl`, `systemd-analyze`, `sha256sum`, `stat`, `findmnt`, `df`, `git`, and `python3`.
+- [ ] The exact approved collector hash is known before execution.
+- [ ] The evidence directory is new and empty; an existing directory is never reused.
+- [ ] Every manifest-bound prerequisite artifact exists before collection begins.
+- [ ] The staged services are stopped or their active state is explicitly recorded, so collection cannot be mistaken for a live rollback or release action.
 
 ## 3. Prepare the evidence directory
 
@@ -39,10 +46,17 @@ Use a release-specific, root-owned directory. Do not place evidence in the sourc
 ```sh
 export RELEASE_ID='{{release-id}}'
 export EVIDENCE_DIR="/root/wall3t-release-evidence/$RELEASE_ID/dep01-dep02"
+test ! -e "$EVIDENCE_DIR" || { echo 'FAIL: evidence directory already exists; use a new release-specific path'; exit 1; }
 install -d -o root -g root -m 0700 "$EVIDENCE_DIR"
+test "$(realpath -e "$EVIDENCE_DIR")" = "$EVIDENCE_DIR"
 findmnt --target "$EVIDENCE_DIR"
+findmnt -no FSTYPE,OPTIONS,TARGET --target "$EVIDENCE_DIR"
+df -Pk "$EVIDENCE_DIR"
+df -Pi "$EVIDENCE_DIR"
 stat -c '%F %U:%G %a %A %n' "$EVIDENCE_DIR"
 ```
+
+The operator must reject network or shared filesystems, symlinked path components, insufficient free space/inodes, and any evidence path with group/other write access. Record the filesystem type, mount options, free-space result, and capacity check in the change evidence.
 
 Record the release ID, host asset ID, operator, commit, and start timestamp in the change ticket before running the collector.
 
@@ -55,9 +69,32 @@ cd /opt/wall3t/release-source
 sha256sum tools/collect_dep01_dep02_target_evidence.sh
 bash -n tools/collect_dep01_dep02_target_evidence.sh
 stat -c '%F %U:%G %a %A %n' tools/collect_dep01_dep02_target_evidence.sh
+git status --porcelain=v1
+git rev-parse HEAD
+git diff --exit-code
 ```
 
-The collector must be the reviewed version from the approved commit. Do not edit it on the staging host. If it differs from the manifest or review record, stop and open a release finding.
+The collector must be the reviewed version from the approved commit. The recorded hash must match the signed manifest or review record, `git status --porcelain=v1` must be empty, and `git diff --exit-code` must pass. Do not edit it on the staging host. If any check differs, stop and open a release finding.
+
+Before execution, verify the manifest-bound prerequisite paths without printing their contents:
+
+```sh
+for path in \
+  /usr/lib/wall3t/wallet_core_socket \
+  /usr/lib/wall3t/wallet-core-readiness \
+  /etc/systemd/system/wall3t-wallet-core.socket \
+  /etc/systemd/system/wall3t-wallet-core.service \
+  /etc/systemd/system/wall3t-orchestrator.service \
+  /etc/tmpfiles.d/wall3t.conf \
+  /etc/wall3t/wallet-core.env \
+  /etc/wall3t/orchestrator.env \
+  /opt/wall3t/orchestrator; do
+  test -e "$path" || { echo "FAIL: missing prerequisite $path"; exit 1; }
+  test ! -L "$path" || { echo "FAIL: symlinked prerequisite $path"; exit 1; }
+done
+```
+
+Record the output of `timedatectl show -p NTPSynchronized -p TimeUSec` or the approved equivalent. Record `systemctl is-active` for the three relevant units before collection. These checks prevent an evidence bundle from being misattributed to the wrong host or collected during an uncontrolled state transition.
 
 ## 5. Execute the collector
 
@@ -95,6 +132,8 @@ Verify that the following files exist and are root-owned with restricted modes:
 - [ ] `installed-artifact-metadata.txt`
 - [ ] `orchestrator-tree.sha256`
 - [ ] `collector-result.txt`
+- [ ] `collector-metadata.txt` includes the verified host and UTC capture time.
+- [ ] Evidence directory contains no unexpected files from a prior run.
 
 The evidence reviewer must confirm that no file contains private keys, credentials, authenticated payloads, raw signatures, or replay-journal contents.
 
@@ -128,6 +167,8 @@ The operations owner and wallet-core owner review:
 - [ ] The staging host’s kernel/procfs behavior is separately captured where required by DEP-06.
 - [ ] Any numeric drift or unexpected group member blocks DEP-02 closure.
 
+The collector's successful exit is not enough if the host identity, collector hash, manifest commit, or evidence-directory provenance cannot be independently matched. Those mismatches keep DEP-01/DEP-02 open.
+
 ## 9. Handoff and integrity protection
 
 After review, create a restricted evidence index containing the release ID, host asset ID, collector hash, collector result, evidence-file list, and SHA-256 for each evidence file. Do not alter evidence files after indexing.
@@ -150,8 +191,13 @@ Stop the procedure and mark DEP-01/DEP-02 open if:
 - An unexpected IPC-group member exists.
 - Service identity or mode differs from the approved manifest.
 - Secret-shaped material appears in configuration or evidence.
-- The host is not the approved staging asset.
-- The collector exits nonzero.
+- [ ] The host is not the approved staging asset.
+- [ ] The collector exits nonzero.
+- [ ] Evidence directory existed before the run, was reused, or contains unexpected files.
+- [ ] Evidence filesystem is network-backed, shared, symlinked, capacity-constrained, or group/other-writable.
+- [ ] Host clock is unsynchronized or capture timestamps cannot be ordered.
+- [ ] Collector hash, checkout commit, or working-tree status does not match the approved record.
+- [ ] A prerequisite artifact is missing, active-state provenance is ambiguous, or the target host cannot be independently identified.
 
 Do not fix failures by broadening permissions, changing the production profile, rerunning as a different identity, editing units in place, or deleting evidence. Open a finding, preserve the bounded failure output, and escalate to the release commander.
 
