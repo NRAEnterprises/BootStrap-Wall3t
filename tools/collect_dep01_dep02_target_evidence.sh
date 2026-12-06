@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+# DEP-01/DEP-02 target-host evidence collector.
+# This script is intentionally read-only except for creating --evidence-dir and
+# writing evidence files. It must run on the approved target host as root.
+# It records metadata, hashes, and bounded command output only; it never records
+# private keys, credentials, authenticated payloads, or replay-journal contents.
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: collect_dep01_dep02_target_evidence.sh --evidence-dir DIR
+
+Collect DEP-01 production-unit/path evidence and DEP-02 numeric identity,
+peer-group, and service-manager evidence. Run as root on the approved target
+host during an authorized maintenance window. The evidence directory must be
+an absolute path on a restricted local filesystem.
+EOF
+  exit 2
+}
+
+EVIDENCE_DIR=''
+while (($#)); do
+  case "$1" in
+    --evidence-dir)
+      (($# >= 2)) || usage
+      EVIDENCE_DIR=$2
+      shift 2
+      ;;
+    *) usage ;;
+  esac
+done
+
+[[ -n "$EVIDENCE_DIR" ]] || usage
+[[ $EUID -eq 0 ]] || { echo 'FAIL: run as root on the approved target host' >&2; exit 1; }
+[[ "$EVIDENCE_DIR" = /* ]] || { echo 'FAIL: evidence directory must be absolute' >&2; exit 1; }
+
+install -d -o root -g root -m 0700 "$EVIDENCE_DIR"
+FAILURES=0
+
+pass() { printf 'PASS %s\n' "$*"; }
+fail() { printf 'FAIL %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
+record() {
+  local name=$1
+  shift
+  if "$@" >"$EVIDENCE_DIR/$name" 2>&1; then
+    pass "$name"
+  else
+    fail "$name command failed"
+  fi
+}
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || { echo "FAIL: missing command: $1" >&2; exit 1; }
+}
+
+for command in id getent passwd systemctl systemd-analyze sha256sum stat readlink realpath find tar hostname date uname install grep sed awk cut tr; do
+  require_command "$command"
+done
+
+cat >"$EVIDENCE_DIR/collector-metadata.txt" <<EOF
+collector=collect_dep01_dep02_target_evidence.sh
+collector_version=1
+captured_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+host=$(hostname --fqdn 2>/dev/null || hostname)
+kernel=$(uname -r)
+systemd=$(systemd --version | head -n1)
+EOF
+
+# DEP-02: numeric service identities and exclusive IPC group inventory.
+record id-wall3t-core id wall3t-core
+record id-wall3t-orchestrator id wall3t-orchestrator
+record passwd-identities getent passwd wall3t-core wall3t-orchestrator
+record group-wall3t-ipc getent group wall3t-ipc
+record passwd-status-core passwd --status wall3t-core
+record passwd-status-orchestrator passwd --status wall3t-orchestrator
+
+CORE_UID=$(id -u wall3t-core) || { fail 'wall3t-core UID unavailable'; CORE_UID='UNAVAILABLE'; }
+CORE_GID=$(id -g wall3t-core) || { fail 'wall3t-core GID unavailable'; CORE_GID='UNAVAILABLE'; }
+ORCHESTRATOR_UID=$(id -u wall3t-orchestrator) || { fail 'wall3t-orchestrator UID unavailable'; ORCHESTRATOR_UID='UNAVAILABLE'; }
+ORCHESTRATOR_GID=$(id -g wall3t-orchestrator) || { fail 'wall3t-orchestrator GID unavailable'; ORCHESTRATOR_GID='UNAVAILABLE'; }
+IPC_GID=$(getent group wall3t-ipc | cut -d: -f3) || { fail 'wall3t-ipc GID unavailable'; IPC_GID='UNAVAILABLE'; }
+
+if [[ $CORE_UID =~ ^[0-9]+$ && $CORE_GID =~ ^[0-9]+$ && $ORCHESTRATOR_UID =~ ^[0-9]+$ && $ORCHESTRATOR_GID =~ ^[0-9]+$ && $IPC_GID =~ ^[0-9]+$ ]]; then
+  pass 'numeric identities are numeric'
+else
+  fail 'one or more identity values are not numeric'
+fi
+
+cat >"$EVIDENCE_DIR/numeric-identities.env" <<EOF
+CORE_UID=$CORE_UID
+CORE_GID=$CORE_GID
+ORCHESTRATOR_UID=$ORCHESTRATOR_UID
+ORCHESTRATOR_GID=$ORCHESTRATOR_GID
+IPC_GID=$IPC_GID
+EOF
+printf 'production:%s:%s\n' "$ORCHESTRATOR_UID" "$IPC_GID" >"$EVIDENCE_DIR/expected-production-profile.txt"
+
+# Record group membership as a review input. Do not infer approval from names.
+if [[ $IPC_GID =~ ^[0-9]+$ ]]; then
+  getent group wall3t-ipc >"$EVIDENCE_DIR/ipc-group-membership.txt" || fail 'IPC group membership unavailable'
+  members=$(getent group wall3t-ipc | cut -d: -f4)
+  printf 'members=%s\n' "$members" >>"$EVIDENCE_DIR/ipc-group-membership.txt"
+else
+  fail 'cannot record IPC group membership without numeric GID'
+fi
+
+# DEP-01: capture the exact units systemd resolves on the target host.
+record rendered-wallet-core-socket systemctl cat wall3t-wallet-core.socket
+record rendered-wallet-core-service systemctl cat wall3t-wallet-core.service
+record rendered-orchestrator-service systemctl cat wall3t-orchestrator.service
+record systemd-unit-properties systemctl show \
+  wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service \
+  -p Id -p FragmentPath -p DropInPaths -p User -p Group -p SupplementaryGroups \
+  -p ExecStart -p EnvironmentFiles -p Listen -p SocketUser -p SocketGroup -p SocketMode
+record systemd-analyze-verify systemd-analyze verify \
+  wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service
+
+if grep -RInE '<[^>]+>|__+|REPLACE|CHANGE_ME|/path/to|example\.com|\{\{[^}]+\}\}' \
+  "$EVIDENCE_DIR/rendered-wallet-core-socket" \
+  "$EVIDENCE_DIR/rendered-wallet-core-service" \
+  "$EVIDENCE_DIR/rendered-orchestrator-service"; then
+  fail 'unresolved deployment placeholder found in rendered units'
+else
+  pass 'rendered units contain no known placeholders'
+fi
+
+# Exact installed artifacts bound by the release manifest template.
+ARTIFACTS=(
+  /usr/lib/wall3t/wallet_core_socket
+  /etc/systemd/system/wall3t-wallet-core.socket
+  /etc/systemd/system/wall3t-wallet-core.service
+  /etc/systemd/system/wall3t-orchestrator.service
+  /usr/lib/wall3t/wallet-core-readiness
+  /etc/tmpfiles.d/wall3t.conf
+  /etc/wall3t/wallet-core.env
+  /etc/wall3t/orchestrator.env
+)
+
+: >"$EVIDENCE_DIR/installed-artifact-hashes.txt"
+: >"$EVIDENCE_DIR/installed-artifact-metadata.txt"
+for path in "${ARTIFACTS[@]}"; do
+  if [[ -f "$path" ]]; then
+    sha256sum "$path" >>"$EVIDENCE_DIR/installed-artifact-hashes.txt" || fail "hash failed: $path"
+    stat -c '%F %U:%G %a %A %n' "$path" >>"$EVIDENCE_DIR/installed-artifact-metadata.txt" || fail "metadata failed: $path"
+    if [[ -L "$path" ]]; then fail "artifact is a symlink: $path"; fi
+  else
+    fail "required artifact missing: $path"
+  fi
+done
+
+ORCHESTRATOR_TREE=/opt/wall3t/orchestrator
+if [[ -d "$ORCHESTRATOR_TREE" && ! -L "$ORCHESTRATOR_TREE" ]]; then
+  tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+    -C /opt/wall3t -cf - orchestrator | sha256sum >"$EVIDENCE_DIR/orchestrator-tree.sha256" \
+    || fail 'orchestrator tree hash failed'
+  stat -c '%F %U:%G %a %A %n' "$ORCHESTRATOR_TREE" >>"$EVIDENCE_DIR/installed-artifact-metadata.txt"
+else
+  fail 'orchestrator release tree missing or is a symlink'
+fi
+
+# Capture only public configuration metadata and reject obvious secret-shaped content.
+for config in /etc/wall3t/wallet-core.env /etc/wall3t/orchestrator.env; do
+  if [[ -f "$config" ]]; then
+    if grep -nEi 'BEGIN .*PRIVATE KEY|mnemonic|seed[[:space:]_-]*phrase|bearer[[:space:]]+token|rpc[_-]?password|signer[_-]?handle' "$config" \
+      >"$EVIDENCE_DIR/$(basename "$config").secret-scan"; then
+      fail "secret-shaped content detected in $config"
+    else
+      pass "no obvious secret-shaped content in $config"
+    fi
+  fi
+done
+
+printf 'failures=%s\n' "$FAILURES" >"$EVIDENCE_DIR/collector-result.txt"
+if (( FAILURES != 0 )); then
+  echo 'DEP-01/DEP-02 evidence collection: FAIL' >&2
+  exit 1
+fi
+echo 'DEP-01/DEP-02 evidence collection: PASS'
