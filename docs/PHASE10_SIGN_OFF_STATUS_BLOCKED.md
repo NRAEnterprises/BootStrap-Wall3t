@@ -8,7 +8,7 @@
 
 **Target-host availability:** No production target host is attached to this session.
 
-**Repository commit inspected:** `871155652328aa40b7556a74250ec3f92dfa4c6b`
+**Repository commit inspected:** `d87e3dbfd04e5cba6d487dbcbbfda7b068c3add8`
 
 ## Decision
 
