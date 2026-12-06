@@ -37,24 +37,40 @@ done
 
 [[ "$schema" == 'wall3t.release-manifest.v1' ]] || { echo 'FAIL: unsupported manifest schema' >&2; exit 1; }
 (( exclude_signature == 1 )) || { echo 'FAIL: signature block must be excluded' >&2; exit 1; }
-[[ -f "$input" ]] || { echo 'FAIL: input manifest is missing' >&2; exit 1; }
+[[ -f "$input" && ! -L "$input" ]] || { echo 'FAIL: input manifest must be a regular non-symlink file' >&2; exit 1; }
 [[ "$output" = /* ]] || { echo 'FAIL: output must be an absolute path' >&2; exit 1; }
 [[ "$input" != "$output" ]] || { echo 'FAIL: input and output must differ' >&2; exit 1; }
+output_parent=$(dirname -- "$output")
+[[ -d "$output_parent" && ! -L "$output_parent" ]] || { echo 'FAIL: output parent must be an existing non-symlink directory' >&2; exit 1; }
+[[ ! -e "$output" && ! -L "$output" ]] || { echo 'FAIL: refusing to overwrite an existing canonical output' >&2; exit 1; }
 
 backend=${WALL3T_APPROVED_CANONICALIZER:-}
 [[ -n "$backend" ]] || { echo 'FAIL: WALL3T_APPROVED_CANONICALIZER is not configured' >&2; exit 1; }
-[[ "$backend" = /* && -x "$backend" ]] || { echo 'FAIL: approved canonicalizer must be an executable absolute path' >&2; exit 1; }
+[[ "$backend" = /* && -f "$backend" && ! -L "$backend" && -x "$backend" ]] || { echo 'FAIL: approved canonicalizer must be a regular executable absolute path' >&2; exit 1; }
+backend_uid=$(stat -c '%u' "$backend")
+backend_mode=$(stat -c '%a' "$backend")
+[[ "$backend_uid" == 0 ]] || { echo 'FAIL: approved canonicalizer must be root-owned' >&2; exit 1; }
+(( (8#$backend_mode & 022) == 0 )) || { echo 'FAIL: approved canonicalizer is group/other-writable' >&2; exit 1; }
 
 # Reject obvious secret-shaped content before delegating. This is not a schema
 # validator and never replaces the approved backend's complete validation.
-if grep -nEi 'BEGIN .*PRIVATE KEY|mnemonic|seed[[:space:]_-]*phrase|bearer[[:space:]]+token|rpc[_-]?password|signer[_-]?handle' "$input" >&2; then
+if grep -a -nEi 'BEGIN .*PRIVATE KEY|mnemonic|seed[[:space:]_-]*phrase|bearer[[:space:]]+token|rpc[_-]?password|signer[_-]?handle' "$input" >&2; then
   echo 'FAIL: prohibited secret-shaped content in manifest' >&2
   exit 1
 fi
 
-install -d -m 0700 "$(dirname "$output")"
-exec "$backend" \
+input_before=$(sha256sum "$input")
+temporary_output=$(mktemp "$output_parent/.wall3t-c14n.XXXXXX")
+rm -f "$temporary_output"
+cleanup() { rm -f -- "$temporary_output"; }
+trap cleanup EXIT
+"$backend" \
   --schema "$schema" \
   --exclude-signature-block \
   --input "$input" \
-  --output "$output"
+  --output "$temporary_output"
+
+[[ -f "$temporary_output" && ! -L "$temporary_output" && -s "$temporary_output" ]] || { echo 'FAIL: canonicalizer produced no regular non-empty output' >&2; exit 1; }
+input_after=$(sha256sum "$input")
+[[ "$input_before" == "$input_after" ]] || { echo 'FAIL: canonicalizer backend mutated the input manifest' >&2; exit 1; }
+mv -- "$temporary_output" "$output"
