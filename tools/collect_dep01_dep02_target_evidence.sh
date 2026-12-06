@@ -106,9 +106,20 @@ else
 fi
 
 # DEP-01: capture the exact units systemd resolves on the target host.
-record rendered-wallet-core-socket systemctl cat wall3t-wallet-core.socket
-record rendered-wallet-core-service systemctl cat wall3t-wallet-core.service
-record rendered-orchestrator-service systemctl cat wall3t-orchestrator.service
+UNIT_CAPTURE_FAILURES=0
+capture_unit() {
+  local name=$1
+  local unit=$2
+  if systemctl cat "$unit" >"$EVIDENCE_DIR/$name" 2>&1; then
+    pass "$name"
+  else
+    fail "$name command failed"
+    UNIT_CAPTURE_FAILURES=$((UNIT_CAPTURE_FAILURES + 1))
+  fi
+}
+capture_unit rendered-wallet-core-socket wall3t-wallet-core.socket
+capture_unit rendered-wallet-core-service wall3t-wallet-core.service
+capture_unit rendered-orchestrator-service wall3t-orchestrator.service
 record systemd-unit-properties systemctl show \
   wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service \
   -p Id -p FragmentPath -p DropInPaths -p User -p Group -p SupplementaryGroups \
@@ -116,7 +127,9 @@ record systemd-unit-properties systemctl show \
 record systemd-analyze-verify systemd-analyze verify \
   wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service
 
-if grep -RInE '<[^>]+>|__+|REPLACE|CHANGE_ME|/path/to|example\.com|\{\{[^}]+\}\}' \
+if (( UNIT_CAPTURE_FAILURES != 0 )); then
+  fail 'placeholder validation skipped because rendered unit capture was incomplete'
+elif grep -RInE '<[^>]+>|__+|REPLACE|CHANGE_ME|/path/to|example\.com|\{\{[^}]+\}\}' \
   "$EVIDENCE_DIR/rendered-wallet-core-socket" \
   "$EVIDENCE_DIR/rendered-wallet-core-service" \
   "$EVIDENCE_DIR/rendered-orchestrator-service"; then
