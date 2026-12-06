@@ -34,7 +34,9 @@ print(json.load(open(sys.argv[1]))["envelope_hex"])
 PY
 )"
 
-/home/ubuntu/.cargo/bin/cargo +stable build --manifest-path "$repo_root/rust/Cargo.toml" --bin wallet_core_socket --quiet
+cargo_bin="${CARGO_BIN:-cargo}"
+command -v "$cargo_bin" >/dev/null || { echo "Cargo command not found: $cargo_bin" >&2; exit 1; }
+"$cargo_bin" +stable build --manifest-path "$repo_root/rust/Cargo.toml" --bin wallet_core_socket --quiet
 "$repo_root/rust/target/debug/wallet_core_socket" "$socket_path" "$signer" "$key_id" "$public_key" "$replay_path" 1700000000 development &
 service_pid=$!
 for _ in $(seq 1 50); do [[ -S "$socket_path" ]] && break; sleep 0.02; done

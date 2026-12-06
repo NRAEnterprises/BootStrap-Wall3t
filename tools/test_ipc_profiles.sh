@@ -37,7 +37,9 @@ print(json.load(open(sys.argv[1]))["envelope_hex"])
 PY
 )"
 
-/home/ubuntu/.cargo/bin/cargo +stable build --manifest-path "$repo_root/rust/Cargo.toml" --bin wallet_core_socket --quiet
+cargo_bin="${CARGO_BIN:-cargo}"
+command -v "$cargo_bin" >/dev/null || { echo "Cargo command not found: $cargo_bin" >&2; exit 1; }
+"$cargo_bin" +stable build --manifest-path "$repo_root/rust/Cargo.toml" --bin wallet_core_socket --quiet
 binary="$repo_root/rust/target/debug/wallet_core_socket"
 current_uid="$EUID"
 current_gid="$(id -g)"
