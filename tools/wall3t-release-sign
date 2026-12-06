@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+# DEP-07 HSM/KMS signing entry point skeleton.
+# This wrapper never reads or handles a private key. It delegates to an
+# approved HSM/KMS adapter and fails closed when that adapter is unavailable.
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: wall3t-release-sign \
+  --key-ref NON_SECRET_KEY_REFERENCE \
+  --key-id PUBLIC_KEY_ID \
+  --key-fingerprint PUBLIC_KEY_FINGERPRINT \
+  --input CANONICAL_PAYLOAD \
+  --output DETACHED_SIGNATURE
+
+Required environment:
+  WALL3T_APPROVED_HSM_SIGNER  absolute path to the approved HSM/KMS adapter
+
+The adapter interface is:
+  BACKEND --key-ref REF --key-id ID --key-fingerprint FINGERPRINT \
+    --input CANONICAL_PAYLOAD --output DETACHED_SIGNATURE
+
+The key reference is an identifier only. It must not be a private-key value.
+EOF
+  exit 2
+}
+
+key_ref=''
+key_id=''
+fingerprint=''
+input=''
+output=''
+while (($#)); do
+  case "$1" in
+    --key-ref) (($# >= 2)) || usage; key_ref=$2; shift 2 ;;
+    --key-id) (($# >= 2)) || usage; key_id=$2; shift 2 ;;
+    --key-fingerprint) (($# >= 2)) || usage; fingerprint=$2; shift 2 ;;
+    --input) (($# >= 2)) || usage; input=$2; shift 2 ;;
+    --output) (($# >= 2)) || usage; output=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+
+[[ -n "$key_ref" && "$key_ref" != *PRIVATE* && "$key_ref" != *'BEGIN '* ]] || { echo 'FAIL: key reference is missing or looks like private material' >&2; exit 1; }
+[[ -n "$key_id" ]] || { echo 'FAIL: public key ID is required' >&2; exit 1; }
+[[ "$fingerprint" =~ ^[A-Fa-f0-9:._/-]+$ ]] || { echo 'FAIL: public key fingerprint format is invalid' >&2; exit 1; }
+[[ -f "$input" ]] || { echo 'FAIL: canonical input is missing' >&2; exit 1; }
+[[ "$output" = /* ]] || { echo 'FAIL: signature output must be an absolute path' >&2; exit 1; }
+[[ "$input" != "$output" ]] || { echo 'FAIL: input and signature output must differ' >&2; exit 1; }
+
+backend=${WALL3T_APPROVED_HSM_SIGNER:-}
+[[ -n "$backend" ]] || { echo 'FAIL: WALL3T_APPROVED_HSM_SIGNER is not configured' >&2; exit 1; }
+[[ "$backend" = /* && -x "$backend" ]] || { echo 'FAIL: approved HSM/KMS signer must be an executable absolute path' >&2; exit 1; }
+
+# The wrapper intentionally does not accept --private-key, PEM material, or a
+# software fallback. The approved backend owns HSM/KMS policy and audit logging.
+install -d -m 0700 "$(dirname "$output")"
+"$backend" \
+  --key-ref "$key_ref" \
+  --key-id "$key_id" \
+  --key-fingerprint "$fingerprint" \
+  --input "$input" \
+  --output "$output"
+
+[[ -s "$output" ]] || { echo 'FAIL: HSM/KMS backend produced no signature' >&2; exit 1; }
+chmod 0640 "$output"
+printf 'signature_created=PASS\n'
