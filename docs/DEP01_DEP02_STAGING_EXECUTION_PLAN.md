@@ -45,18 +45,28 @@ Use a release-specific, root-owned directory. Do not place evidence in the sourc
 
 ```sh
 export RELEASE_ID='{{release-id}}'
-export EVIDENCE_DIR="/root/wall3t-release-evidence/$RELEASE_ID/dep01-dep02"
-test ! -e "$EVIDENCE_DIR" || { echo 'FAIL: evidence directory already exists; use a new release-specific path'; exit 1; }
-install -d -o root -g root -m 0700 "$EVIDENCE_DIR"
-test "$(realpath -e "$EVIDENCE_DIR")" = "$EVIDENCE_DIR"
-findmnt --target "$EVIDENCE_DIR"
-findmnt -no FSTYPE,OPTIONS,TARGET --target "$EVIDENCE_DIR"
-df -Pk "$EVIDENCE_DIR"
-df -Pi "$EVIDENCE_DIR"
-stat -c '%F %U:%G %a %A %n' "$EVIDENCE_DIR"
+export EVIDENCE_PARENT="/root/wall3t-release-evidence/$RELEASE_ID"
+export EVIDENCE_DIR="$EVIDENCE_PARENT/dep01-dep02"
+test ! -L "$EVIDENCE_PARENT" || { echo 'FAIL: evidence parent is a symlink'; exit 1; }
+install -d -o root -g root -m 0700 "$EVIDENCE_PARENT"
+test "$(realpath -e "$EVIDENCE_PARENT")" = "$EVIDENCE_PARENT"
+read -r PARENT_UID PARENT_GID PARENT_MODE < <(stat -c '%u %g %a' "$EVIDENCE_PARENT")
+test "$PARENT_UID" = 0 -a "$PARENT_GID" = 0 || { echo 'FAIL: evidence parent is not root-owned'; exit 1; }
+test $((8#$PARENT_MODE & 077)) -eq 0 || { echo 'FAIL: evidence parent is group/world writable'; exit 1; }
+test ! -e "$EVIDENCE_DIR" -a ! -L "$EVIDENCE_DIR" || {
+  echo 'FAIL: final evidence directory already exists; use a new release-specific path'
+  exit 1
+}
+# Do not create EVIDENCE_DIR here. The collector creates it atomically and
+# verifies root ownership and mode 0700 before writing any evidence.
+findmnt --target "$EVIDENCE_PARENT"
+findmnt -no FSTYPE,OPTIONS,TARGET --target "$EVIDENCE_PARENT"
+df -Pk "$EVIDENCE_PARENT"
+df -Pi "$EVIDENCE_PARENT"
+stat -c '%F %U:%G %a %A %n' "$EVIDENCE_PARENT"
 ```
 
-The operator must reject network or shared filesystems, symlinked path components, insufficient free space/inodes, and any evidence path with group/other write access. Record the filesystem type, mount options, free-space result, and capacity check in the change evidence.
+The operator must reject network or shared filesystems, symlinked path components, insufficient free space/inodes, and any evidence path with group/other write access. Record the filesystem type, mount options, free-space result, and capacity check in the change evidence. The final evidence directory must remain absent until the collector creates it atomically; never pre-create or reuse it.
 
 Record the release ID, host asset ID, operator, commit, and start timestamp in the change ticket before running the collector.
 
@@ -69,12 +79,15 @@ cd /opt/wall3t/release-source
 sha256sum tools/collect_dep01_dep02_target_evidence.sh
 bash -n tools/collect_dep01_dep02_target_evidence.sh
 stat -c '%F %U:%G %a %A %n' tools/collect_dep01_dep02_target_evidence.sh
+tools/test_dep01_dep02_evidence_directory.sh
 git status --porcelain=v1
 git rev-parse HEAD
 git diff --exit-code
 ```
 
 The collector must be the reviewed version from the approved commit. The recorded hash must match the signed manifest or review record, `git status --porcelain=v1` must be empty, and `git diff --exit-code` must pass. Do not edit it on the staging host. If any check differs, stop and open a release finding.
+
+The directory-security harness uses an isolated disposable workspace and must pass before target-host evidence collection. It verifies rejection of existing evidence directories, final-path symlinks, symlinked parents, and group/world-writable parents, and verifies creation of a fresh root-owned mode-`0700` directory. A harness failure is a release blocker.
 
 Before execution, verify the manifest-bound prerequisite paths without printing their contents:
 
