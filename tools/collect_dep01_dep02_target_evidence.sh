@@ -36,8 +36,51 @@ done
 [[ $EUID -eq 0 ]] || { echo 'FAIL: run as root on the approved target host' >&2; exit 1; }
 [[ "$EVIDENCE_DIR" = /* ]] || { echo 'FAIL: evidence directory must be absolute' >&2; exit 1; }
 
-install -d -o root -g root -m 0700 "$EVIDENCE_DIR"
+# Evidence is deliberately one-shot. Reusing an existing directory would
+# permit stale files or pre-existing symlinks to influence root-owned output.
+EVIDENCE_DIR=${EVIDENCE_DIR%/}
+[[ -n "$EVIDENCE_DIR" && "$EVIDENCE_DIR" != "/" ]] || {
+  echo 'FAIL: evidence directory must be a new non-root directory' >&2
+  exit 1
+}
+EVIDENCE_PARENT=$(dirname -- "$EVIDENCE_DIR")
+EVIDENCE_PARENT_REAL=$(realpath -e -- "$EVIDENCE_PARENT") || {
+  echo 'FAIL: evidence directory parent does not exist' >&2
+  exit 1
+}
+[[ "$EVIDENCE_PARENT_REAL" == "$EVIDENCE_PARENT" ]] || {
+  echo 'FAIL: evidence directory parent contains a symlink' >&2
+  exit 1
+}
+read -r PARENT_OWNER PARENT_GROUP PARENT_MODE < <(stat -c '%u %g %a' -- "$EVIDENCE_PARENT_REAL")
+[[ "$PARENT_OWNER" == 0 && "$PARENT_GROUP" == 0 ]] || {
+  echo 'FAIL: evidence directory parent must be root-owned' >&2
+  exit 1
+}
+if (( 8#$PARENT_MODE & 077 )); then
+  echo 'FAIL: evidence directory parent is group/world writable' >&2
+  exit 1
+fi
+if [[ -e "$EVIDENCE_DIR" || -L "$EVIDENCE_DIR" ]]; then
+  echo 'FAIL: evidence directory already exists; use a new restricted path' >&2
+  exit 1
+fi
+mkdir -- "$EVIDENCE_DIR" || {
+  echo 'FAIL: could not atomically create evidence directory' >&2
+  exit 1
+}
+chown root:root -- "$EVIDENCE_DIR"
+chmod 0700 -- "$EVIDENCE_DIR"
+[[ -d "$EVIDENCE_DIR" && ! -L "$EVIDENCE_DIR" ]] || {
+  echo 'FAIL: evidence directory postcondition failed' >&2
+  exit 1
+}
+
 FAILURES=0
+
+# This pattern is used only to decide whether content may be persisted. Never
+# write matching lines or values to the evidence bundle.
+SECRET_PATTERN='(BEGIN[[:space:]]+[^[:space:]]*[[:space:]]+PRIVATE[[:space:]]+KEY|private[_-]?key|mnemonic|seed[[:space:]_-]*phrase|bearer[[:space:]]+token|rpc[_-]?password|password|api[_-]?key|secret|signer[_-]?handle)'
 
 pass() { printf 'PASS %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
@@ -48,6 +91,21 @@ record() {
     pass "$name"
   else
     fail "$name command failed"
+  fi
+}
+record_checked() {
+  local name=$1
+  shift
+  local content
+  if ! content=$("$@" 2>&1); then
+    printf 'capture_status=FAILED\n' >"$EVIDENCE_DIR/$name"
+    fail "$name command failed"
+  elif grep -Eiq -- "$SECRET_PATTERN" <<<"$content"; then
+    printf 'capture_status=REDACTED_SECRET_PATTERN\n' >"$EVIDENCE_DIR/$name"
+    fail "secret-shaped content detected in $name"
+  else
+    printf '%s\n' "$content" >"$EVIDENCE_DIR/$name"
+    pass "$name"
   fi
 }
 require_command() {
@@ -110,21 +168,28 @@ UNIT_CAPTURE_FAILURES=0
 capture_unit() {
   local name=$1
   local unit=$2
-  if systemctl cat "$unit" >"$EVIDENCE_DIR/$name" 2>&1; then
-    pass "$name"
-  else
+  local content
+  if ! content=$(systemctl cat "$unit" 2>&1); then
+    printf 'capture_status=FAILED\nunit=%s\n' "$unit" >"$EVIDENCE_DIR/$name"
     fail "$name command failed"
     UNIT_CAPTURE_FAILURES=$((UNIT_CAPTURE_FAILURES + 1))
+  elif grep -Eiq -- "$SECRET_PATTERN" <<<"$content"; then
+    printf 'capture_status=REDACTED_SECRET_PATTERN\nunit=%s\n' "$unit" >"$EVIDENCE_DIR/$name"
+    fail "secret-shaped content detected in rendered unit: $unit"
+    UNIT_CAPTURE_FAILURES=$((UNIT_CAPTURE_FAILURES + 1))
+  else
+    printf '%s\n' "$content" >"$EVIDENCE_DIR/$name"
+    pass "$name"
   fi
 }
 capture_unit rendered-wallet-core-socket wall3t-wallet-core.socket
 capture_unit rendered-wallet-core-service wall3t-wallet-core.service
 capture_unit rendered-orchestrator-service wall3t-orchestrator.service
-record systemd-unit-properties systemctl show \
+record_checked systemd-unit-properties systemctl show \
   wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service \
   -p Id -p FragmentPath -p DropInPaths -p User -p Group -p SupplementaryGroups \
   -p ExecStart -p EnvironmentFiles -p Listen -p SocketUser -p SocketGroup -p SocketMode
-record systemd-analyze-verify systemd-analyze verify \
+record_checked systemd-analyze-verify systemd-analyze verify \
   wall3t-wallet-core.socket wall3t-wallet-core.service wall3t-orchestrator.service
 
 if (( UNIT_CAPTURE_FAILURES != 0 )); then
@@ -175,10 +240,12 @@ fi
 # Capture only public configuration metadata and reject obvious secret-shaped content.
 for config in /etc/wall3t/wallet-core.env /etc/wall3t/orchestrator.env; do
   if [[ -f "$config" ]]; then
-    if grep -nEi 'BEGIN .*PRIVATE KEY|mnemonic|seed[[:space:]_-]*phrase|bearer[[:space:]]+token|rpc[_-]?password|signer[_-]?handle' "$config" \
-      >"$EVIDENCE_DIR/$(basename "$config").secret-scan"; then
+    scan_result="$EVIDENCE_DIR/$(basename "$config").secret-scan"
+    if grep -Eiq -- "$SECRET_PATTERN" "$config"; then
+      printf 'scan_status=FAIL\nsource=%s\nreason=secret-shaped-pattern\n' "$config" >"$scan_result"
       fail "secret-shaped content detected in $config"
     else
+      printf 'scan_status=PASS\nsource=%s\n' "$config" >"$scan_result"
       pass "no obvious secret-shaped content in $config"
     fi
   fi
